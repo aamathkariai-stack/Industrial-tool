@@ -1,0 +1,40 @@
+{
+  "assetId": "asset-tk-vmc-5x400",
+  "targetType": "machine",
+  "targetRef": "mach-5x-400",
+  "mode": "procedural_illustrative",
+  "proceduralPreset": "cnc_5x_machine",
+  "glbUrl": null,
+  "version": "0.1.0-illustrative",
+  "isIllustrativeModel": true,
+  "dracoCompressed": false,
+  "triangleCount": null,
+  "fileSizeBytes": null,
+  "hotspots": [
+    {
+      "componentId": "CMP-SPINDLE-BT40",
+      "nodeName": "CMP-SPINDLE-BT40",
+      "label": "Main High-Speed Spindle",
+      "position": [0, 1.48, 0.25]
+    },
+    {
+      "componentId": "CMP-ATC-MAGAZINE",
+      "nodeName": "CMP-ATC-MAGAZINE",
+      "label": "30-Station ATC Magazine",
+      "position": [-1.18, 1.42, -0.05]
+    },
+    {
+      "componentId": "CMP-ROTARY-TRUNNION",
+      "nodeName": "CMP-ROTARY-TRUNNION",
+      "label": "5-Axis Rotary Trunnion Table",
+      "position": [0, 0.38, 0.15]
+    },
+    {
+      "componentId": "CMP-COOLANT-RING",
+      "nodeName": "CMP-COOLANT-RING",
+      "label": "High-Pressure Coolant Manifold",
+      "position": [0.22, 1.06, 0.36]
+    }
+  ],
+  "notes": "Illustrative procedural assembly for Phase 3. Replace mode with glb_asset after Blender export."
+}

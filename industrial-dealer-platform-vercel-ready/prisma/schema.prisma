@@ -1,0 +1,652 @@
+// Normalized PostgreSQL schema for Futuristic 3D Industrial Dealer Platform
+// Phase 2 deliverable — Ready for migration once PostgreSQL is provisioned.
+// All monetary fields use Decimal(14, 2) for exact arithmetic.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum PricingPolicy {
+  PUBLIC_CHECKOUT
+  RFQ_ONLY
+  CONTRACT_QUOTE
+}
+
+enum AvailabilityStatus {
+  IN_STOCK
+  LOW_STOCK
+  MADE_TO_ORDER
+  LEAD_TIME_14D
+  OUT_OF_STOCK
+}
+
+enum CompatibilityStatus {
+  CONFIRMED_COMPATIBLE
+  CONDITIONAL
+  INCOMPATIBLE
+  UNKNOWN
+}
+
+enum PriceListType {
+  PUBLIC
+  CUSTOMER_GROUP
+  CONTRACT
+  PROMOTION
+}
+
+enum RfqStatus {
+  DRAFT
+  SUBMITTED
+  ASSIGNED
+  TECHNICAL_REVIEW
+  QUOTATION_SENT
+  REVISION
+  ACCEPTED
+  DECLINED
+  ORDER_CONVERTED
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  INITIATED
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  REFUNDED
+}
+
+enum InventoryMovementType {
+  RECEIPT
+  RESERVATION
+  RELEASE
+  DISPATCH
+  ADJUSTMENT
+  RETURN
+}
+
+// ============================================================================
+// IDENTITY, COMPANIES & RBAC
+// ============================================================================
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  fullName     String
+  phone        String?
+  isActive     Boolean  @default(true)
+  isDealerStaff Boolean @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  memberships             UserCompanyMembership[]
+  reviewedCompatibilities CompatibilityRecord[]   @relation("CompatibilityReviewer")
+  assignedRfqs            Rfq[]                   @relation("RfqAssignee")
+  submittedRfqs           Rfq[]                   @relation("RfqRequester")
+  orders                  Order[]
+  carts                   Cart[]
+  notifications           Notification[]
+  auditEvents             AuditEvent[]
+
+  @@index([email])
+}
+
+model Company {
+  id             String   @id @default(cuid())
+  name           String
+  gstin          String?  @unique
+  pan            String?
+  segment        String?
+  billingAddress Json?
+  shippingAddress Json?
+  creditLimit    Decimal  @default(0) @db.Decimal(14, 2)
+  customerGroup  String   @default("STANDARD")
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  memberships UserCompanyMembership[]
+  priceLists  PriceList[]
+  rfqs        Rfq[]
+  orders      Order[]
+  carts       Cart[]
+
+  @@index([gstin])
+  @@index([customerGroup])
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  code        String   @unique // e.g., SUPER_ADMIN, SALES_ENGINEER, BUYER_ADMIN, BUYER_USER
+  name        String
+  description String?
+
+  memberships UserCompanyMembership[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  id          String @id @default(cuid())
+  code        String @unique // e.g., compatibility:approve, pricing:write
+  description String?
+
+  roles RolePermission[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model UserCompanyMembership {
+  id        String   @id @default(cuid())
+  userId    String
+  companyId String
+  roleId    String
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  role    Role    @relation(fields: [roleId], references: [id])
+
+  @@unique([userId, companyId])
+  @@index([companyId])
+}
+
+// ============================================================================
+// CATALOGUE
+// ============================================================================
+
+model Brand {
+  id              String   @id @default(cuid())
+  slug            String   @unique
+  name            String
+  country         String
+  specialty       String
+  description     String?
+  authorizedSince String?
+  logoUrl         String?
+  isActive        Boolean  @default(true)
+  isDemoData      Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  products Product[]
+  machines Machine[]
+}
+
+model Category {
+  id          String     @id @default(cuid())
+  slug        String     @unique
+  name        String
+  description String
+  parentId    String?
+  sortOrder   Int        @default(0)
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  parent   Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryHierarchy")
+  products Product[]
+
+  @@index([parentId])
+}
+
+model Product {
+  id                 String             @id @default(cuid())
+  slug               String             @unique
+  sku                String             @unique
+  mpn                String
+  name               String
+  brandId            String
+  categoryId         String
+  shortDescription   String
+  longDescription    String?
+  hsnCode            String?
+  gstRatePercent     Decimal            @default(18) @db.Decimal(5, 2)
+  pricingPolicy      PricingPolicy      @default(PUBLIC_CHECKOUT)
+  publicPrice        Decimal?           @db.Decimal(14, 2)
+  currency           String             @default("INR")
+  availabilityStatus AvailabilityStatus @default(IN_STOCK)
+  leadTimeDays       Int?
+  isCapitalEquipment Boolean            @default(false)
+  has3dModel         Boolean            @default(false)
+  datasheetCode      String?
+  applicationTags    String[]
+  isFeatured         Boolean            @default(false)
+  isActive           Boolean            @default(true)
+  isDemoData         Boolean            @default(false)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  brand                Brand                  @relation(fields: [brandId], references: [id])
+  category             Category               @relation(fields: [categoryId], references: [id])
+  variants             ProductVariant[]
+  specifications       ProductSpecification[]
+  assets               ProductAsset[]
+  compatibilityRecords CompatibilityRecord[]
+  priceListItems       PriceListItem[]
+  inventoryBalances    InventoryBalance[]
+  cartItems            CartItem[]
+  orderItems           OrderItem[]
+  rfqItems             RfqItem[]
+  quotationItems       QuotationItem[]
+
+  @@index([brandId])
+  @@index([categoryId])
+  @@index([sku])
+  @@index([mpn])
+}
+
+model ProductVariant {
+  id          String   @id @default(cuid())
+  productId   String
+  sku         String   @unique
+  label       String
+  attributes  Json
+  priceDelta  Decimal  @default(0) @db.Decimal(14, 2)
+  isActive    Boolean  @default(true)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+}
+
+model ProductSpecification {
+  id        String @id @default(cuid())
+  productId String
+  label     String
+  value     String
+  unit      String?
+  sortOrder Int    @default(0)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+}
+
+model ProductAsset {
+  id         String   @id @default(cuid())
+  productId  String
+  assetType  String   // IMAGE | MODEL_GLB | DATASHEET_PDF | MANUAL_PDF
+  url        String
+  checksum   String?
+  version    String   @default("1.0")
+  isPublic   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, assetType])
+}
+
+// ============================================================================
+// MACHINES & COMPATIBILITY GOVERNANCE
+// ============================================================================
+
+model Machine {
+  id                  String   @id @default(cuid())
+  code                String   @unique
+  name                String
+  brandId             String
+  configuration       String
+  axes                String
+  maxSpindleRpm       String?
+  glbAssetUrl         String?
+  isIllustrativeModel Boolean  @default(true)
+  isDemoData          Boolean  @default(false)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  brand                Brand                 @relation(fields: [brandId], references: [id])
+  components           MachineComponent[]
+  compatibilityRecords CompatibilityRecord[]
+}
+
+model MachineComponent {
+  id                String  @id @default(cuid())
+  machineId         String
+  componentId       String  // Stable semantic ID, e.g. CMP-SPINDLE-BT40
+  label             String
+  subsystem         String
+  interfaceStandard String
+  summary           String
+  hotspotCoordsJson Json    // { position3D: [x,y,z], calloutOffset: [x,y,z] }
+  keyParametersJson Json
+
+  machine              Machine               @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  compatibilityRecords CompatibilityRecord[]
+
+  @@unique([machineId, componentId])
+}
+
+model CompatibilityRecord {
+  id                   String              @id @default(cuid())
+  machineId            String
+  machineComponentId   String
+  machineConfiguration String
+  productId            String
+  status               CompatibilityStatus @default(UNKNOWN)
+  technicalConditions  String
+  evidenceReference    String
+  reviewerId           String?
+  approvalDate         DateTime?
+  version              String              @default("v1.0")
+  effectiveDate        DateTime?
+  isDemoData           Boolean             @default(false)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  machine          Machine          @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  machineComponent MachineComponent @relation(fields: [machineComponentId], references: [id], onDelete: Cascade)
+  product          Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
+  reviewer         User?            @relation("CompatibilityReviewer", fields: [reviewerId], references: [id])
+
+  @@unique([machineId, machineComponentId, productId, version])
+  @@index([machineComponentId, status])
+  @@index([productId])
+}
+
+// ============================================================================
+// PRICING & INVENTORY
+// ============================================================================
+
+model PriceList {
+  id            String        @id @default(cuid())
+  code          String        @unique
+  name          String
+  type          PriceListType
+  priority      Int           @default(100) // Lower number = higher precedence
+  companyId     String?
+  customerGroup String?
+  currency      String        @default("INR")
+  validFrom     DateTime
+  validTo       DateTime?
+  isActive      Boolean       @default(true)
+  createdAt     DateTime      @default(now())
+
+  company Company?        @relation(fields: [companyId], references: [id])
+  items   PriceListItem[]
+
+  @@index([companyId, type, isActive])
+  @@index([customerGroup, type, isActive])
+}
+
+model PriceListItem {
+  id          String   @id @default(cuid())
+  priceListId String
+  productId   String
+  unitPrice   Decimal  @db.Decimal(14, 2)
+  minQty      Int      @default(1)
+
+  priceList PriceList @relation(fields: [priceListId], references: [id], onDelete: Cascade)
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([priceListId, productId, minQty])
+}
+
+model InventoryLocation {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  city      String
+  state     String
+  isActive  Boolean  @default(true)
+
+  balances  InventoryBalance[]
+  movements InventoryMovement[]
+}
+
+model InventoryBalance {
+  id                String   @id @default(cuid())
+  locationId        String
+  productId         String
+  quantityOnHand    Int      @default(0)
+  quantityReserved  Int      @default(0)
+  updatedAt         DateTime @updatedAt
+
+  location InventoryLocation @relation(fields: [locationId], references: [id])
+  product  Product           @relation(fields: [productId], references: [id])
+
+  @@unique([locationId, productId])
+}
+
+model InventoryMovement {
+  id          String                @id @default(cuid())
+  locationId  String
+  productId   String
+  type        InventoryMovementType
+  quantity    Int
+  referenceId String?
+  note        String?
+  createdAt   DateTime              @default(now())
+
+  location InventoryLocation @relation(fields: [locationId], references: [id])
+
+  @@index([locationId, productId, createdAt])
+}
+
+// ============================================================================
+// CARTS, ORDERS & PAYMENTS
+// ============================================================================
+
+model Cart {
+  id        String   @id @default(cuid())
+  userId    String?
+  companyId String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user    User?      @relation(fields: [userId], references: [id])
+  company Company?   @relation(fields: [companyId], references: [id])
+  items   CartItem[]
+}
+
+model CartItem {
+  id        String @id @default(cuid())
+  cartId    String
+  productId String
+  quantity  Int
+
+  cart    Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+
+  @@unique([cartId, productId])
+}
+
+model Order {
+  id                  String      @id @default(cuid())
+  orderNumber         String      @unique
+  companyId           String
+  userId              String
+  sourceQuotationId   String?
+  status              OrderStatus @default(PENDING_PAYMENT)
+  currency            String      @default("INR")
+  subtotalAmount      Decimal     @db.Decimal(14, 2)
+  taxAmount           Decimal     @db.Decimal(14, 2)
+  totalAmount         Decimal     @db.Decimal(14, 2)
+  billingSnapshotJson Json
+  shippingSnapshotJson Json
+  gstinSnapshot       String?
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  company  Company     @relation(fields: [companyId], references: [id])
+  user     User        @relation(fields: [userId], references: [id])
+  items    OrderItem[]
+  payments Payment[]
+
+  @@index([companyId, createdAt])
+}
+
+model OrderItem {
+  id                  String  @id @default(cuid())
+  orderId             String
+  productId           String
+  skuSnapshot         String
+  nameSnapshot        String
+  hsnSnapshot         String?
+  quantity            Int
+  unitPriceSnapshot   Decimal @db.Decimal(14, 2)
+  gstRateSnapshot     Decimal @db.Decimal(5, 2)
+  lineTaxAmount       Decimal @db.Decimal(14, 2)
+  lineTotalAmount     Decimal @db.Decimal(14, 2)
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+}
+
+model Payment {
+  id               String        @id @default(cuid())
+  orderId          String
+  provider         String        // e.g. RAZORPAY_HOSTED
+  providerRef      String?       @unique
+  status           PaymentStatus @default(INITIATED)
+  amount           Decimal       @db.Decimal(14, 2)
+  currency         String        @default("INR")
+  metadataJson     Json?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id])
+}
+
+// ============================================================================
+// RFQ & QUOTATIONS
+// ============================================================================
+
+model Rfq {
+  id              String    @id @default(cuid())
+  rfqNumber       String    @unique
+  companyId       String
+  requesterId     String
+  assigneeId      String?
+  status          RfqStatus @default(DRAFT)
+  requirements    String
+  internalRemarks String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  company     Company         @relation(fields: [companyId], references: [id])
+  requester   User            @relation("RfqRequester", fields: [requesterId], references: [id])
+  assignee    User?           @relation("RfqAssignee", fields: [assigneeId], references: [id])
+  items       RfqItem[]
+  attachments RfqAttachment[]
+  quotations  Quotation[]
+
+  @@index([companyId, status])
+}
+
+model RfqItem {
+  id        String  @id @default(cuid())
+  rfqId     String
+  productId String
+  quantity  Int
+  note      String?
+
+  rfq     Rfq     @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+}
+
+model RfqAttachment {
+  id         String   @id @default(cuid())
+  rfqId      String
+  fileName   String
+  objectKey  String
+  mimeType   String
+  sizeBytes  Int
+  uploadedAt DateTime @default(now())
+
+  rfq Rfq @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+}
+
+model Quotation {
+  id             String   @id @default(cuid())
+  quoteNumber    String   @unique
+  rfqId          String
+  revision       Int      @default(1)
+  validUntil     DateTime
+  currency       String   @default("INR")
+  subtotalAmount Decimal  @db.Decimal(14, 2)
+  taxAmount      Decimal  @db.Decimal(14, 2)
+  totalAmount    Decimal  @db.Decimal(14, 2)
+  pdfObjectKey   String?
+  status         String   @default("SENT")
+  createdAt      DateTime @default(now())
+
+  rfq   Rfq             @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+  items QuotationItem[]
+}
+
+model QuotationItem {
+  id                String  @id @default(cuid())
+  quotationId       String
+  productId         String
+  skuSnapshot       String
+  nameSnapshot      String
+  quantity          Int
+  unitPriceSnapshot Decimal @db.Decimal(14, 2)
+  gstRateSnapshot   Decimal @db.Decimal(5, 2)
+  lineTotalAmount   Decimal @db.Decimal(14, 2)
+
+  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  product   Product   @relation(fields: [productId], references: [id])
+}
+
+// ============================================================================
+// NOTIFICATIONS & AUDIT
+// ============================================================================
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  channel   String   // IN_APP | EMAIL
+  title     String
+  body      String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+}
+
+model AuditEvent {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String
+  diffJson   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, entityId, createdAt])
+}
